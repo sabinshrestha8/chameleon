@@ -1,0 +1,603 @@
+#!/usr/bin/env bash
+
+# chameleon (cham) - adapts environments 🦎
+# A CLI tool to manage and switch between multiple .env files
+
+set -e
+
+VERSION="1.0.0"
+CHAM_DIR="${CHAM_HOME:-$HOME/.chameleon}"
+CHAM_STORE="$CHAM_DIR/store"
+
+# Chameleon color palette 🦎
+RED=$'\033[38;5;196m' GREEN=$'\033[38;5;118m' YELLOW=$'\033[38;5;220m'
+BLUE=$'\033[38;5;39m' CYAN=$'\033[38;5;43m' PURPLE=$'\033[38;5;141m'
+ORANGE=$'\033[38;5;208m' NC=$'\033[0m' BOLD=$'\033[1m'
+
+# Ensure chameleon directories exist
+init_cham() {
+    mkdir -p "$CHAM_STORE"
+}
+
+# Print colored output
+print_success() { echo -e "${GREEN}✓${NC} $1"; }
+print_error() { echo -e "${RED}✗${NC} $1" >&2; }
+print_info() { echo -e "${BLUE}ℹ${NC} $1"; }
+print_warning() { echo -e "${YELLOW}⚠${NC} $1"; }
+
+# Get the project identifier (based on current directory)
+get_project_id() {
+    local dir="${1:-$(pwd)}"
+    echo "$dir" | sed 's|/|_|g' | sed 's|^_||'
+}
+
+# Get project store directory
+get_project_store() {
+    local project_id
+    project_id=$(get_project_id)
+    echo "$CHAM_STORE/$project_id"
+}
+
+# Show usage information
+show_help() {
+    cat << EOF
+${BOLD}chameleon${NC} (cham) - adapts environments 🦎 v${VERSION}
+
+${BOLD}USAGE:${NC}
+    chameleon <command> [options]
+    cham <command> [options]
+
+${BOLD}COMMANDS:${NC}
+    ${CYAN}list, ls${NC}              List all saved env profiles for current project
+    ${CYAN}use <profile>${NC}         Switch to a specific env profile
+    ${CYAN}save <profile>${NC}        Save current .env as a new profile
+    ${CYAN}show [profile]${NC}        Show contents of a profile (default: current)
+    ${CYAN}current${NC}               Show which profile is currently active
+    ${CYAN}delete, rm <profile>${NC}  Delete a saved profile
+    ${CYAN}diff <p1> <p2>${NC}        Show differences between two profiles
+    ${CYAN}edit <profile>${NC}        Edit a profile with \$EDITOR
+    ${CYAN}copy <src> <dest>${NC}     Copy a profile to a new name
+    ${CYAN}rename <old> <new>${NC}    Rename a profile
+    ${CYAN}import <file> <name>${NC}  Import an env file as a profile
+    ${CYAN}export <profile>${NC}      Export a profile to stdout
+    ${CYAN}init${NC}                  Initialize chameleon for current project
+    ${CYAN}projects${NC}              List all projects with saved profiles
+    ${CYAN}help${NC}                  Show this help message
+    ${CYAN}version${NC}               Show version
+
+${BOLD}EXAMPLES:${NC}
+    cham save development     # Save current .env as 'development'
+    cham save production      # Save current .env as 'production'
+    cham use development      # Switch to development env
+    cham list                 # List all profiles
+    cham diff dev prod        # Compare two profiles
+
+${BOLD}ENVIRONMENT:${NC}
+    CHAM_HOME    Base directory for chameleon storage (default: ~/.chameleon)
+    EDITOR       Editor for 'cham edit' command (default: vim)
+
+EOF
+}
+
+# List all profiles for current project
+cmd_list() {
+    local project_store
+    project_store=$(get_project_store)
+
+    if [[ ! -d "$project_store" ]] || [[ -z "$(ls -A "$project_store" 2>/dev/null)" ]]; then
+        print_warning "No profiles saved for this project yet."
+        echo "Use 'cham save <profile>' to save your current .env"
+        return 0
+    fi
+
+    local current=""
+    if [[ -f "$project_store/.current" ]]; then
+        current=$(cat "$project_store/.current")
+    fi
+
+    echo -e "${BOLD}Saved profiles:${NC}"
+    for profile in "$project_store"/*; do
+        [[ -f "$profile" ]] || continue
+        local name
+        name=$(basename "$profile")
+        [[ "$name" == ".current" ]] && continue
+
+        if [[ "$name" == "$current" ]]; then
+            echo -e "  ${GREEN}● $name${NC} ${CYAN}(active)${NC}"
+        else
+            echo -e "  ○ $name"
+        fi
+    done
+}
+
+# Use/switch to a profile
+cmd_use() {
+    local profile="$1"
+
+    if [[ -z "$profile" ]]; then
+        print_error "Please specify a profile name"
+        echo "Usage: cham use <profile>"
+        return 1
+    fi
+
+    local project_store
+    project_store=$(get_project_store)
+    local profile_path="$project_store/$profile"
+
+    if [[ ! -f "$profile_path" ]]; then
+        print_error "Profile '$profile' not found"
+        echo "Available profiles:"
+        cmd_list
+        return 1
+    fi
+
+    # Backup current .env if it exists and isn't saved
+    if [[ -f ".env" ]]; then
+        local current=""
+        if [[ -f "$project_store/.current" ]]; then
+            current=$(cat "$project_store/.current")
+        fi
+
+        if [[ -n "$current" ]] && [[ -f "$project_store/$current" ]]; then
+            # Check if current .env differs from saved profile
+            if ! diff -q ".env" "$project_store/$current" > /dev/null 2>&1; then
+                print_warning "Current .env has unsaved changes from '$current'"
+                read -p "Save changes before switching? [y/N] " -n 1 -r
+                echo
+                if [[ $REPLY =~ ^[Yy]$ ]]; then
+                    cp ".env" "$project_store/$current"
+                    print_success "Saved changes to '$current'"
+                fi
+            fi
+        fi
+    fi
+
+    # Copy the profile to .env
+    cp "$profile_path" ".env"
+    echo "$profile" > "$project_store/.current"
+
+    print_success "Switched to '$profile'"
+}
+
+# Save current .env as a profile
+cmd_save() {
+    local profile="$1"
+
+    if [[ -z "$profile" ]]; then
+        print_error "Please specify a profile name"
+        echo "Usage: cham save <profile>"
+        return 1
+    fi
+
+    if [[ ! -f ".env" ]]; then
+        print_error "No .env file found in current directory"
+        return 1
+    fi
+
+    # Validate profile name
+    if [[ "$profile" =~ [^a-zA-Z0-9_-] ]]; then
+        print_error "Profile name can only contain letters, numbers, hyphens, and underscores"
+        return 1
+    fi
+
+    local project_store
+    project_store=$(get_project_store)
+    mkdir -p "$project_store"
+
+    local profile_path="$project_store/$profile"
+
+    if [[ -f "$profile_path" ]]; then
+        read -p "Profile '$profile' already exists. Overwrite? [y/N] " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            print_info "Cancelled"
+            return 0
+        fi
+    fi
+
+    cp ".env" "$profile_path"
+    echo "$profile" > "$project_store/.current"
+
+    print_success "Saved current .env as '$profile'"
+}
+
+# Show contents of a profile
+cmd_show() {
+    local profile="$1"
+    local project_store
+    project_store=$(get_project_store)
+
+    if [[ -z "$profile" ]]; then
+        # Show current .env
+        if [[ -f ".env" ]]; then
+            echo -e "${BOLD}Current .env:${NC}"
+            cat ".env"
+        else
+            print_error "No .env file in current directory"
+            return 1
+        fi
+        return 0
+    fi
+
+    local profile_path="$project_store/$profile"
+
+    if [[ ! -f "$profile_path" ]]; then
+        print_error "Profile '$profile' not found"
+        return 1
+    fi
+
+    echo -e "${BOLD}Profile: $profile${NC}"
+    cat "$profile_path"
+}
+
+# Show current active profile
+cmd_current() {
+    local project_store
+    project_store=$(get_project_store)
+
+    if [[ -f "$project_store/.current" ]]; then
+        local current
+        current=$(cat "$project_store/.current")
+        echo -e "Current profile: ${GREEN}$current${NC}"
+    else
+        print_info "No profile is currently active"
+    fi
+}
+
+# Delete a profile
+cmd_delete() {
+    local profile="$1"
+
+    if [[ -z "$profile" ]]; then
+        print_error "Please specify a profile name"
+        echo "Usage: cham delete <profile>"
+        return 1
+    fi
+
+    local project_store
+    project_store=$(get_project_store)
+    local profile_path="$project_store/$profile"
+
+    if [[ ! -f "$profile_path" ]]; then
+        print_error "Profile '$profile' not found"
+        return 1
+    fi
+
+    read -p "Delete profile '$profile'? [y/N] " -n 1 -r
+    echo
+    if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        print_info "Cancelled"
+        return 0
+    fi
+
+    rm "$profile_path"
+
+    # Clear current if it was the deleted profile
+    if [[ -f "$project_store/.current" ]]; then
+        local current
+        current=$(cat "$project_store/.current")
+        if [[ "$current" == "$profile" ]]; then
+            rm "$project_store/.current"
+        fi
+    fi
+
+    print_success "Deleted profile '$profile'"
+}
+
+# Show diff between two profiles
+cmd_diff() {
+    local profile1="$1"
+    local profile2="$2"
+
+    if [[ -z "$profile1" ]] || [[ -z "$profile2" ]]; then
+        print_error "Please specify two profile names"
+        echo "Usage: cham diff <profile1> <profile2>"
+        return 1
+    fi
+
+    local project_store
+    project_store=$(get_project_store)
+    local path1="$project_store/$profile1"
+    local path2="$project_store/$profile2"
+
+    # Allow comparing with current .env using "current" or "."
+    if [[ "$profile1" == "current" ]] || [[ "$profile1" == "." ]]; then
+        path1=".env"
+        profile1="current .env"
+    fi
+    if [[ "$profile2" == "current" ]] || [[ "$profile2" == "." ]]; then
+        path2=".env"
+        profile2="current .env"
+    fi
+
+    if [[ ! -f "$path1" ]]; then
+        print_error "Profile '$profile1' not found"
+        return 1
+    fi
+    if [[ ! -f "$path2" ]]; then
+        print_error "Profile '$profile2' not found"
+        return 1
+    fi
+
+    echo -e "${BOLD}Comparing '$profile1' vs '$profile2':${NC}"
+
+    if diff -q "$path1" "$path2" > /dev/null 2>&1; then
+        print_info "Profiles are identical"
+    else
+        diff --color=auto -u "$path1" "$path2" || true
+    fi
+}
+
+# Edit a profile
+cmd_edit() {
+    local profile="$1"
+
+    if [[ -z "$profile" ]]; then
+        print_error "Please specify a profile name"
+        echo "Usage: cham edit <profile>"
+        return 1
+    fi
+
+    local project_store
+    project_store=$(get_project_store)
+    local profile_path="$project_store/$profile"
+
+    if [[ ! -f "$profile_path" ]]; then
+        print_error "Profile '$profile' not found"
+        return 1
+    fi
+
+    local editor="${EDITOR:-vim}"
+    "$editor" "$profile_path"
+    print_success "Profile '$profile' updated"
+}
+
+# Copy a profile
+cmd_copy() {
+    local src="$1"
+    local dest="$2"
+
+    if [[ -z "$src" ]] || [[ -z "$dest" ]]; then
+        print_error "Please specify source and destination profile names"
+        echo "Usage: cham copy <source> <destination>"
+        return 1
+    fi
+
+    local project_store
+    project_store=$(get_project_store)
+    local src_path="$project_store/$src"
+    local dest_path="$project_store/$dest"
+
+    if [[ ! -f "$src_path" ]]; then
+        print_error "Source profile '$src' not found"
+        return 1
+    fi
+
+    if [[ -f "$dest_path" ]]; then
+        read -p "Profile '$dest' already exists. Overwrite? [y/N] " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            print_info "Cancelled"
+            return 0
+        fi
+    fi
+
+    cp "$src_path" "$dest_path"
+    print_success "Copied '$src' to '$dest'"
+}
+
+# Rename a profile
+cmd_rename() {
+    local old_name="$1"
+    local new_name="$2"
+
+    if [[ -z "$old_name" ]] || [[ -z "$new_name" ]]; then
+        print_error "Please specify old and new profile names"
+        echo "Usage: cham rename <old> <new>"
+        return 1
+    fi
+
+    # Validate new profile name
+    if [[ "$new_name" =~ [^a-zA-Z0-9_-] ]]; then
+        print_error "Profile name can only contain letters, numbers, hyphens, and underscores"
+        return 1
+    fi
+
+    local project_store
+    project_store=$(get_project_store)
+    local old_path="$project_store/$old_name"
+    local new_path="$project_store/$new_name"
+
+    if [[ ! -f "$old_path" ]]; then
+        print_error "Profile '$old_name' not found"
+        return 1
+    fi
+
+    if [[ -f "$new_path" ]]; then
+        print_error "Profile '$new_name' already exists"
+        return 1
+    fi
+
+    mv "$old_path" "$new_path"
+
+    # Update current if it was the renamed profile
+    if [[ -f "$project_store/.current" ]]; then
+        local current
+        current=$(cat "$project_store/.current")
+        if [[ "$current" == "$old_name" ]]; then
+            echo "$new_name" > "$project_store/.current"
+        fi
+    fi
+
+    print_success "Renamed '$old_name' to '$new_name'"
+}
+
+# Import an env file as a profile
+cmd_import() {
+    local file="$1"
+    local profile="$2"
+
+    if [[ -z "$file" ]] || [[ -z "$profile" ]]; then
+        print_error "Please specify file path and profile name"
+        echo "Usage: cham import <file> <profile>"
+        return 1
+    fi
+
+    if [[ ! -f "$file" ]]; then
+        print_error "File '$file' not found"
+        return 1
+    fi
+
+    local project_store
+    project_store=$(get_project_store)
+    mkdir -p "$project_store"
+
+    local profile_path="$project_store/$profile"
+
+    if [[ -f "$profile_path" ]]; then
+        read -p "Profile '$profile' already exists. Overwrite? [y/N] " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            print_info "Cancelled"
+            return 0
+        fi
+    fi
+
+    cp "$file" "$profile_path"
+    print_success "Imported '$file' as profile '$profile'"
+}
+
+# Export a profile to stdout
+cmd_export() {
+    local profile="$1"
+
+    if [[ -z "$profile" ]]; then
+        print_error "Please specify a profile name"
+        echo "Usage: cham export <profile>"
+        return 1
+    fi
+
+    local project_store
+    project_store=$(get_project_store)
+    local profile_path="$project_store/$profile"
+
+    if [[ ! -f "$profile_path" ]]; then
+        print_error "Profile '$profile' not found"
+        return 1
+    fi
+
+    cat "$profile_path"
+}
+
+# Initialize chameleon for current project
+cmd_init() {
+    local project_store
+    project_store=$(get_project_store)
+    mkdir -p "$project_store"
+
+    if [[ -f ".env" ]]; then
+        read -p "Found existing .env. Save it as a profile? [Y/n] " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Nn]$ ]]; then
+            read -p "Profile name (default: default): " profile_name
+            profile_name="${profile_name:-default}"
+            cp ".env" "$project_store/$profile_name"
+            echo "$profile_name" > "$project_store/.current"
+            print_success "Saved .env as '$profile_name'"
+        fi
+    fi
+
+    print_success "Initialized chameleon for $(pwd)"
+}
+
+# List all projects with saved profiles
+cmd_projects() {
+    if [[ ! -d "$CHAM_STORE" ]] || [[ -z "$(ls -A "$CHAM_STORE" 2>/dev/null)" ]]; then
+        print_warning "No projects found"
+        return 0
+    fi
+
+    echo -e "${BOLD}Projects with saved profiles:${NC}"
+    for project_dir in "$CHAM_STORE"/*; do
+        [[ -d "$project_dir" ]] || continue
+        local project_name
+        project_name=$(basename "$project_dir")
+        # Convert back to path format
+        local path
+        path=$(echo "$project_name" | sed 's|_|/|g')
+        local count
+        count=$(find "$project_dir" -maxdepth 1 -type f ! -name ".current" | wc -l | tr -d ' ')
+        echo "  $path ($count profiles)"
+    done
+}
+
+# Show version
+cmd_version() {
+    echo "chameleon version $VERSION"
+}
+
+# Main function
+main() {
+    init_cham
+
+    local command="${1:-help}"
+    shift 2>/dev/null || true
+
+    case "$command" in
+        list|ls)
+            cmd_list "$@"
+            ;;
+        use|switch)
+            cmd_use "$@"
+            ;;
+        save|add)
+            cmd_save "$@"
+            ;;
+        show|cat)
+            cmd_show "$@"
+            ;;
+        current|status)
+            cmd_current "$@"
+            ;;
+        delete|rm|remove)
+            cmd_delete "$@"
+            ;;
+        diff|compare)
+            cmd_diff "$@"
+            ;;
+        edit)
+            cmd_edit "$@"
+            ;;
+        copy|cp)
+            cmd_copy "$@"
+            ;;
+        rename|mv)
+            cmd_rename "$@"
+            ;;
+        import)
+            cmd_import "$@"
+            ;;
+        export)
+            cmd_export "$@"
+            ;;
+        init)
+            cmd_init "$@"
+            ;;
+        projects)
+            cmd_projects "$@"
+            ;;
+        version|-v|--version)
+            cmd_version
+            ;;
+        help|-h|--help)
+            show_help
+            ;;
+        *)
+            print_error "Unknown command: $command"
+            echo "Run 'cham help' for usage information"
+            exit 1
+            ;;
+    esac
+}
+
+main "$@"
