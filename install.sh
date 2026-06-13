@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # chameleon installer script
-# Works on macOS and Linux
+# Works on macOS, Linux, and Windows (Git Bash / MSYS2 / Cygwin)
 
 set -e
 
@@ -39,6 +39,16 @@ check_existing() {
     fi
 }
 
+# Run a command with sudo on macOS/Linux, or directly on Windows (no sudo there).
+# Installing into a user-owned dir (e.g. ~/bin) also doesn't need sudo.
+maybe_sudo() {
+    if is_windows || [[ -w "$INSTALL_DIR" ]] || [[ ! -e "$INSTALL_DIR" && -w "$(dirname "$INSTALL_DIR")" ]]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
 # Install chameleon
 install_chameleon() {
     print_info "Installing chameleon to $INSTALL_DIR..."
@@ -51,15 +61,21 @@ install_chameleon() {
 
     # Create install directory if it doesn't exist
     if [[ ! -d "$INSTALL_DIR" ]]; then
-        sudo mkdir -p "$INSTALL_DIR"
+        maybe_sudo mkdir -p "$INSTALL_DIR"
     fi
 
     # Copy the script
-    sudo cp "$SCRIPT_DIR/bin/chameleon" "$INSTALL_DIR/chameleon"
-    sudo chmod +x "$INSTALL_DIR/chameleon"
+    maybe_sudo cp "$SCRIPT_DIR/bin/chameleon" "$INSTALL_DIR/chameleon"
+    maybe_sudo chmod +x "$INSTALL_DIR/chameleon"
 
-    # Create cham alias (symlink)
-    sudo ln -sf "$INSTALL_DIR/chameleon" "$INSTALL_DIR/cham"
+    # Create the 'cham' alias. Symlinks usually require admin/developer mode on
+    # Windows, so copy the script there instead; elsewhere use a symlink.
+    if is_windows; then
+        maybe_sudo cp "$SCRIPT_DIR/bin/chameleon" "$INSTALL_DIR/cham"
+        maybe_sudo chmod +x "$INSTALL_DIR/cham"
+    else
+        maybe_sudo ln -sf "$INSTALL_DIR/chameleon" "$INSTALL_DIR/cham"
+    fi
 
     print_success "Installed chameleon to $INSTALL_DIR/chameleon"
     print_success "Created alias 'cham' -> chameleon"
@@ -80,6 +96,19 @@ check_path() {
     if [[ ":$PATH:" != *":$INSTALL_DIR:"* ]]; then
         print_warning "$INSTALL_DIR is not in your PATH"
         echo ""
+
+        # On Git Bash / MSYS2, ~/bin is added to PATH automatically at startup
+        # once it exists — so a fresh terminal usually picks it up.
+        if is_windows && [[ "$INSTALL_DIR" == "$HOME/bin" ]]; then
+            print_info "Git Bash adds ~/bin to PATH on startup. Just open a new terminal."
+            echo ""
+            echo "If it still isn't found, add this to ~/.bashrc:"
+            echo "  echo 'export PATH=\"\$HOME/bin:\$PATH\"' >> ~/.bashrc"
+            echo "  source ~/.bashrc"
+            echo ""
+            return
+        fi
+
         echo "Add it to your shell configuration:"
         echo ""
 

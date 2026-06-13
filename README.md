@@ -2,7 +2,7 @@
 
 A simple CLI tool to manage and switch between multiple `.env` files without any trouble.
 
-Works on **macOS** and **Linux**.
+Works on **macOS**, **Linux** (including **WSL**), and **Windows** (via Git Bash / MSYS2 / Cygwin).
 
 **Alias:** `cham` - Use `cham` instead of `chameleon` for quicker commands!
 
@@ -26,7 +26,17 @@ cd chameleon
 ./install.sh
 ```
 
+On **Windows**, run the same command from a **Git Bash** (or MSYS2 / Cygwin) prompt.
+The installer detects these automatically: it skips `sudo`, installs into `~/bin`
+(which Git Bash adds to your `PATH` on startup), and creates the `cham` alias as a
+copy instead of a symlink. Open a new terminal afterwards so `cham` is found.
+
+Under **WSL** you're running a real Linux environment, so the installer follows the
+**Linux** path above — `sudo` into `/usr/local/bin` — not the `~/bin` flow.
+
 ### Manual Install
+
+**macOS / Linux:**
 
 ```bash
 # Copy the script to your PATH
@@ -35,6 +45,19 @@ sudo chmod +x /usr/local/bin/chameleon
 
 # Create short alias
 sudo ln -sf /usr/local/bin/chameleon /usr/local/bin/cham
+```
+
+**Windows (Git Bash):**
+
+```bash
+# Copy the script into ~/bin (no sudo, already on PATH in Git Bash)
+mkdir -p ~/bin
+cp bin/chameleon ~/bin/chameleon
+chmod +x ~/bin/chameleon
+
+# Create the short alias (copy, since symlinks need admin on Windows)
+cp bin/chameleon ~/bin/cham
+chmod +x ~/bin/cham
 ```
 
 ### Custom Install Location
@@ -196,7 +219,7 @@ cham projects
 | ------------------ | ---------------- | --------------------------------------- |
 | `CHAM_HOME`        | `~/.chameleon`   | Base directory for chameleon storage    |
 | `EDITOR`           | `vim`            | Editor for `cham edit` command          |
-| `CHAM_INSTALL_DIR` | `/usr/local/bin` | Installation directory (for install.sh) |
+| `CHAM_INSTALL_DIR` | `/usr/local/bin` (`~/bin` on Windows) | Installation directory (for install.sh) |
 
 ## How It Works
 

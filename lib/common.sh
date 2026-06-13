@@ -9,7 +9,25 @@ CHAM_VERSION="1.0.0"
 # Default paths
 CHAM_DIR="${CHAM_HOME:-$HOME/.chameleon}"
 CHAM_STORE="$CHAM_DIR/store"
-CHAM_INSTALL_DIR="${CHAM_INSTALL_DIR:-/usr/local/bin}"
+
+# Detect whether we're running under a Windows bash (Git Bash / MSYS2 / Cygwin)
+is_windows() {
+    case "$(uname -s)" in
+        MINGW*|MSYS*|CYGWIN*) return 0 ;;
+        *)                    return 1 ;;
+    esac
+}
+
+# Default install dir differs by platform:
+#   - Windows bash has no sudo / /usr/local/bin, but Git Bash auto-adds ~/bin to PATH
+#   - macOS / Linux use the conventional /usr/local/bin
+if [[ -n "$CHAM_INSTALL_DIR" ]]; then
+    : # honor user override
+elif is_windows; then
+    CHAM_INSTALL_DIR="$HOME/bin"
+else
+    CHAM_INSTALL_DIR="/usr/local/bin"
+fi
 
 # Chameleon color palette 🦎
 RED=$'\033[38;5;196m' GREEN=$'\033[38;5;118m' YELLOW=$'\033[38;5;220m'
@@ -25,8 +43,9 @@ print_warning() { echo -e "${YELLOW}⚠${NC} $1"; }
 # Detect OS
 detect_os() {
     case "$(uname -s)" in
-        Darwin) OS="macOS" ;;
-        Linux)  OS="Linux" ;;
+        Darwin)               OS="macOS" ;;
+        Linux)                OS="Linux" ;;
+        MINGW*|MSYS*|CYGWIN*) OS="Windows" ;;
         *)
             print_error "Unsupported operating system: $(uname -s)"
             exit 1

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 # chameleon uninstaller script
-# Works on macOS and Linux
+# Works on macOS, Linux, and Windows (Git Bash / MSYS2 / Cygwin)
 
 set -e
 
@@ -41,11 +41,30 @@ find_chameleon() {
     exit 1
 }
 
+# Run a command with sudo on macOS/Linux, or directly on Windows (no sudo there).
+# Removing from a user-owned dir (e.g. ~/bin) also doesn't need sudo.
+# $1 is the directory the removal targets (defaults to INSTALL_DIR).
+maybe_sudo() {
+    local dir="${MAYBE_SUDO_DIR:-$INSTALL_DIR}"
+    if is_windows || [[ -w "$dir" ]]; then
+        "$@"
+    else
+        sudo "$@"
+    fi
+}
+
 # Remove chameleon binary and alias
 remove_binary() {
     print_info "Removing chameleon binary and alias..."
-    sudo rm -f "$CHAM_PATH"
-    sudo rm -f "$INSTALL_DIR/cham"
+
+    # Remove from the directory where chameleon was actually found, not the
+    # assumed INSTALL_DIR — they differ when chameleon was installed to a
+    # custom dir and CHAM_INSTALL_DIR isn't set at uninstall time.
+    local install_dir
+    install_dir="$(dirname "$CHAM_PATH")"
+
+    MAYBE_SUDO_DIR="$install_dir" maybe_sudo rm -f "$CHAM_PATH"
+    MAYBE_SUDO_DIR="$install_dir" maybe_sudo rm -f "$install_dir/cham"
     print_success "Removed chameleon and cham alias"
 }
 
